@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Linq.Expressions;
-using System.Reflection;
 using Reflection.Models;
 
 namespace Reflection.Examples;
@@ -10,156 +9,74 @@ namespace Reflection.Examples;
 /// </summary>
 public static class PerformanceExamples
 {
+    private const int Iterations = 100_000;
+
     public static void RunExamples()
     {
         Console.WriteLine("--- Performance ---\n");
 
-        CompareDirectVsReflection();
-        CachingReflectionInfo();
-        CompiledExpressions();
-        EmitExample();
-    }
-
-    private static void CompareDirectVsReflection()
-    {
-        Console.WriteLine("--- Direct Access vs Reflection Performance ---");
-
-        const int iterations = 100000;
         var person = new Person { FirstName = "John", LastName = "Doe", Age = 30 };
 
-        // Direct access
-        var sw1 = Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++)
-        {
-            var name = person.FirstName;
-        }
-        sw1.Stop();
-        Console.WriteLine($"Direct access: {sw1.ElapsedMilliseconds}ms");
+        CompareAccessMethods(person);
+        CompiledExpressionDemo(person);
+    }
 
-        // Reflection access (uncached)
-        var sw2 = Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++)
+    private static void CompareAccessMethods(Person person)
+    {
+        Console.WriteLine("--- Direct vs Reflection ---");
+
+        // 1. Direct access (fastest)
+        var direct = Measure(() => { _ = person.FirstName; });
+        Console.WriteLine($"Direct access:          {direct.ElapsedMilliseconds}ms");
+
+        // 2. Reflection — lookup PropertyInfo every time (slowest)
+        var uncached = Measure(() =>
         {
             var prop = typeof(Person).GetProperty("FirstName");
-            var name = prop?.GetValue(person);
-        }
-        sw2.Stop();
-        Console.WriteLine($"Reflection (uncached): {sw2.ElapsedMilliseconds}ms");
+            _ = prop?.GetValue(person);
+        });
+        Console.WriteLine($"Reflection (uncached):  {uncached.ElapsedMilliseconds}ms");
 
-        // Reflection access (cached PropertyInfo)
-        var firstNameProp = typeof(Person).GetProperty("FirstName")!;
-        var sw3 = Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++)
-        {
-            var name = firstNameProp.GetValue(person);
-        }
-        sw3.Stop();
-        Console.WriteLine($"Reflection (cached): {sw3.ElapsedMilliseconds}ms");
+        // 3. Reflection — reuse the same PropertyInfo (faster)
+        var cachedProp = typeof(Person).GetProperty("FirstName")!;
+        var cached = Measure(() => { _ = cachedProp.GetValue(person); });
+        Console.WriteLine($"Reflection (cached):    {cached.ElapsedMilliseconds}ms");
 
-        Console.WriteLine($"Slowdown: {sw2.ElapsedMilliseconds / (double)sw1.ElapsedMilliseconds:F1}x (uncached), " +
-                         $"{sw3.ElapsedMilliseconds / (double)sw1.ElapsedMilliseconds:F1}x (cached)");
         Console.WriteLine();
     }
 
-    private static void CachingReflectionInfo()
-    {
-        Console.WriteLine("--- Caching Reflection Information ---");
-
-        // Example of a simple cache
-        var cache = new PropertyCache<Person>();
-
-        // First access - builds cache
-        var sw1 = Stopwatch.StartNew();
-        var props1 = cache.GetProperties();
-        sw1.Stop();
-        Console.WriteLine($"First access (building cache): {sw1.ElapsedTicks} ticks");
-
-        // Second access - from cache
-        var sw2 = Stopwatch.StartNew();
-        var props2 = cache.GetProperties();
-        sw2.Stop();
-        Console.WriteLine($"Second access (from cache): {sw2.ElapsedTicks} ticks");
-        Console.WriteLine($"Speedup: {sw1.ElapsedTicks / (double)sw2.ElapsedTicks:F1}x");
-        Console.WriteLine();
-    }
-
-    private static void CompiledExpressions()
+    private static void CompiledExpressionDemo(Person person)
     {
         Console.WriteLine("--- Compiled Expressions (Fast Reflection) ---");
 
-        const int iterations = 100000;
-        var person = new Person { FirstName = "John", LastName = "Doe", Age = 30 };
-
-        // Regular reflection
+        // Regular reflection with cached PropertyInfo
         var prop = typeof(Person).GetProperty("FirstName")!;
-        var sw1 = Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++)
-        {
-            var name = prop.GetValue(person);
-        }
-        sw1.Stop();
-        Console.WriteLine($"Regular reflection: {sw1.ElapsedMilliseconds}ms");
+        var reflection = Measure(() => { _ = prop.GetValue(person); });
+        Console.WriteLine($"Cached reflection:      {reflection.ElapsedMilliseconds}ms");
 
-        // Compiled expression
-        var getter = CreateGetter<Person, string>("FirstName");
-        var sw2 = Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++)
-        {
-            var name = getter(person);
-        }
-        sw2.Stop();
-        Console.WriteLine($"Compiled expression: {sw2.ElapsedMilliseconds}ms");
-        Console.WriteLine($"Speedup: {sw1.ElapsedMilliseconds / (double)sw2.ElapsedMilliseconds:F1}x");
+        // Compiled expression — builds a delegate once, then runs at near-direct speed
+        var getter = BuildGetter<Person, string>("FirstName");
+        var compiled = Measure(() => { _ = getter(person); });
+        Console.WriteLine($"Compiled expression:    {compiled.ElapsedMilliseconds}ms");
+
         Console.WriteLine();
     }
 
-    private static void EmitExample()
+    // Runs an action N times and returns the stopwatch
+    private static Stopwatch Measure(Action action)
     {
-        Console.WriteLine("--- IL Emit (Most Advanced) ---");
-        Console.WriteLine("Note: IL Emit provides the fastest reflection alternative");
-        Console.WriteLine("but requires complex code. For most cases, compiled expressions suffice.");
-        Console.WriteLine("See FastPropertyGetter<T> class for a simple emit example.");
-        Console.WriteLine();
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < Iterations; i++)
+            action();
+        sw.Stop();
+        return sw;
     }
 
-    // Helper method to create compiled getter
-    private static Func<T, TProperty> CreateGetter<T, TProperty>(string propertyName)
+    // Builds a fast property getter using expression trees
+    private static Func<T, TProperty> BuildGetter<T, TProperty>(string propertyName)
     {
         var param = Expression.Parameter(typeof(T), "obj");
         var property = Expression.Property(param, propertyName);
         return Expression.Lambda<Func<T, TProperty>>(property, param).Compile();
-    }
-}
-
-// Simple property cache implementation
-public class PropertyCache<T>
-{
-    private PropertyInfo[]? _cachedProperties;
-
-    public PropertyInfo[] GetProperties()
-    {
-        return _cachedProperties ??= typeof(T).GetProperties();
-    }
-}
-
-// Example of a fast property accessor using compiled expressions
-public static class FastPropertyGetter<T>
-{
-    private static readonly Dictionary<string, Delegate> Cache = new();
-
-    public static Func<T, TValue> Get<TValue>(string propertyName)
-    {
-        if (Cache.TryGetValue(propertyName, out var cached))
-        {
-            return (Func<T, TValue>)cached;
-        }
-
-        var param = Expression.Parameter(typeof(T), "obj");
-        var property = Expression.Property(param, propertyName);
-        var lambda = Expression.Lambda<Func<T, TValue>>(property, param);
-        var compiled = lambda.Compile();
-
-        Cache[propertyName] = compiled;
-        return compiled;
     }
 }
